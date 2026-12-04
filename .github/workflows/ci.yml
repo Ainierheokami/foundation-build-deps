@@ -6,9 +6,15 @@ on:
   pull_request:
     branches:
       - master
+    paths-ignore:
+      - 'strict-easytier/**'
+      - '.github/workflows/strict-easytier.yml'
   push:
     branches:
       - master
+    paths-ignore:
+      - 'strict-easytier/**'
+      - '.github/workflows/strict-easytier.yml'
   workflow_dispatch:
     inputs:
       build:

@@ -1,0 +1,172 @@
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory)]
+  [string]$Workspace,
+
+  [Parameter(Mandatory)]
+  [string]$NdkRoot,
+
+  [string]$LlvmBin = (Join-Path $env:ProgramFiles 'LLVM/bin')
+)
+
+$ErrorActionPreference = 'Stop'
+$workspacePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Workspace)
+if (Test-Path -LiteralPath $workspacePath) {
+  throw "Choose a new workspace. Path already exists at $workspacePath"
+}
+
+$ndk = (Resolve-Path -LiteralPath $NdkRoot).Path
+$ndkVersion = Get-Content -LiteralPath (Join-Path $ndk 'source.properties') -Raw
+if ($ndkVersion -notmatch '(?m)^Pkg\.Revision\s*=\s*28\.2\.13676358\s*$') {
+  throw 'The strict Android producer requires Android NDK 28.2.13676358'
+}
+
+$hostClang = Join-Path $LlvmBin 'clang.exe'
+$clangVersion = @(& $hostClang --version)
+if ($LASTEXITCODE -ne 0 -or $clangVersion[0] -notmatch '^clang version 21\.1\.8\b' -or
+    !(Test-Path -LiteralPath (Join-Path $LlvmBin 'libclang.dll') -PathType Leaf)) {
+  throw 'The strict Android producer requires LLVM 21.1.8 clang and libclang'
+}
+
+$cargo = Join-Path $env:USERPROFILE '.cargo/bin/cargo.exe'
+$ndkToolchain = Join-Path $ndk 'toolchains/llvm/prebuilt/windows-x86_64'
+$ndkBin = Join-Path $ndkToolchain 'bin'
+$sysroot = (Join-Path $ndkToolchain 'sysroot').Replace('\', '/')
+$readElf = Join-Path $ndkBin 'llvm-readelf.exe'
+$soname = 'libeasytier_strict_android_jni.so'
+
+New-Item -ItemType Directory -Path $workspacePath | Out-Null
+$protocZip = Join-Path $workspacePath 'protoc-32.1-win64.zip'
+Invoke-WebRequest -Uri 'https://github.com/protocolbuffers/protobuf/releases/download/v32.1/protoc-32.1-win64.zip' -OutFile $protocZip
+if ((Get-FileHash -LiteralPath $protocZip -Algorithm SHA256).Hash -ne '69569cbc178cd5785ecb7d93569913110677eafeb4b8f82970c361fad4c7cd66') {
+  throw 'SHA-256 verification failed for protoc 32.1'
+}
+$protocRoot = Join-Path $workspacePath 'protoc'
+Expand-Archive -LiteralPath $protocZip -DestinationPath $protocRoot
+
+$source = Join-Path $workspacePath 'source'
+$sourceTree = & (Join-Path $PSScriptRoot 'prepare-source.ps1') -Destination $source -Target android-arm64
+$targetDir = Join-Path $workspacePath 'target'
+$buildEnvironment = @{
+  CARGO_TARGET_DIR = $targetDir
+  CARGO_NET_GIT_FETCH_WITH_CLI = 'true'
+  PROTOC = Join-Path $protocRoot 'bin/protoc.exe'
+  PROTOC_INCLUDE = Join-Path $protocRoot 'include'
+  LIBCLANG_PATH = (Resolve-Path -LiteralPath $LlvmBin).Path
+  CLANG_PATH = Join-Path $ndkBin 'clang.exe'
+  CC_aarch64_linux_android = Join-Path $ndkBin 'aarch64-linux-android22-clang.cmd'
+  AR_aarch64_linux_android = Join-Path $ndkBin 'llvm-ar.exe'
+  BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android = "--sysroot=$sysroot -I$sysroot/usr/include/aarch64-linux-android"
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = Join-Path $ndkBin 'clang.exe'
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = '-C link-arg=--target=aarch64-linux-android22 -C link-arg=-Wl,-z,max-page-size=16384'
+}
+$previousEnvironment = @{}
+Push-Location -LiteralPath $source
+try {
+  foreach ($key in $buildEnvironment.Keys) {
+    $previousEnvironment[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+    [Environment]::SetEnvironmentVariable($key, $buildEnvironment[$key], 'Process')
+  }
+  $cargoArgs = @(
+    '+1.95.0', 'rustc', '--locked', '--release', '--jobs', '1',
+    '-p', 'easytier-android-jni', '--lib', '--target', 'aarch64-linux-android',
+    '--', '-C', "link-arg=-Wl,-soname,$soname"
+  )
+  & $cargo @cargoArgs
+  if ($LASTEXITCODE -ne 0) {
+    throw "Building the strict Android JNI failed with exit code $LASTEXITCODE"
+  }
+} finally {
+  Pop-Location
+  foreach ($key in $previousEnvironment.Keys) {
+    [Environment]::SetEnvironmentVariable($key, $previousEnvironment[$key], 'Process')
+  }
+}
+
+$binary = Join-Path $targetDir "aarch64-linux-android/release/$soname"
+$elfHeader = (& $readElf -h $binary) -join [Environment]::NewLine
+if ($LASTEXITCODE -ne 0 -or $elfHeader -notmatch 'Class:\s+ELF64\b' -or
+    $elfHeader -notmatch 'Machine:\s+AArch64\b' -or $elfHeader -notmatch 'Type:\s+DYN\b') {
+  throw 'The strict Android producer did not create an ARM64 ELF64 library'
+}
+$dynamic = (& $readElf -d $binary) -join [Environment]::NewLine
+if ($LASTEXITCODE -ne 0 -or $dynamic -notmatch "\bSONAME\b.*\[$([regex]::Escape($soname))\]" -or
+    $dynamic -match '\bNEEDED\b.*\[libeasytier[^]]*\.so\]') {
+  throw 'The strict library has an incorrect SONAME or shares a native EasyTier dependency with the legacy library'
+}
+
+$symbols = & $readElf --dyn-syms --wide $binary
+if ($LASTEXITCODE -ne 0) {
+  throw 'Could not read the strict Android JNI dynamic symbol table'
+}
+$expectedSymbols = @(
+  'strictDataVersion', 'runNetworkInstance', 'deleteNetworkInstance', 'collectNetworkInfos', 'listInstances'
+) | ForEach-Object { "Java_com_easytier_jni_StrictEasyTierJNI_$_" }
+$jniExports = @($symbols | ForEach-Object {
+  if ($_ -match '\bGLOBAL\s+DEFAULT\s+(?!UND\b)\S+\s+(Java_[A-Za-z0-9_]+)$') {
+    $Matches[1]
+  }
+})
+if ($jniExports.Count -ne $expectedSymbols.Count -or (Compare-Object $expectedSymbols $jniExports)) {
+  throw 'The strict library JNI exports differ from the five supported StrictEasyTierJNI methods'
+}
+
+$programHeaders = & $readElf -lW $binary
+if ($LASTEXITCODE -ne 0) {
+  throw 'Could not read the strict Android JNI program headers'
+}
+$loadSegments = @($programHeaders | Where-Object { $_ -match '^\s*LOAD\s' })
+if (!$loadSegments) {
+  throw 'The strict library has no load segments'
+}
+foreach ($segment in $loadSegments) {
+  if ($segment -notmatch '^\s*LOAD\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+).*?\s+(0x[0-9a-f]+)\s*$') {
+    throw "Unexpected load segment format: $segment"
+  }
+  $offset = [Convert]::ToUInt64($Matches[1].Substring(2), 16)
+  $virtualAddress = [Convert]::ToUInt64($Matches[2].Substring(2), 16)
+  $alignment = [Convert]::ToUInt64($Matches[3].Substring(2), 16)
+  if ($alignment -lt 16384 -or ($offset % 16384) -ne ($virtualAddress % 16384)) {
+    throw 'A strict library load segment is incompatible with 16 KiB pages'
+  }
+}
+
+$stagedLibrary = Join-Path $workspacePath $soname
+Copy-Item -LiteralPath $binary -Destination $stagedLibrary
+$sourceZip = Join-Path $workspacePath 'strict-easytier-android-source.zip'
+$sourceTimestamp = & git -C $source show -s --format=%cI HEAD
+if ($LASTEXITCODE -ne 0 -or !$sourceTimestamp) {
+  throw 'Could not read the pinned upstream source timestamp'
+}
+$archiveArgs = @(
+  'archive', '--format=zip', '--prefix=easytier-strict/', "--mtime=$sourceTimestamp", "--output=$sourceZip",
+  "--add-file=$PSCommandPath",
+  "--add-file=$(Join-Path $PSScriptRoot 'prepare-source.ps1')",
+  "--add-file=$(Join-Path $PSScriptRoot 'strict-data-v1.patch')",
+  "--add-file=$(Join-Path $PSScriptRoot 'android-arm64.patch')",
+  "--add-file=$(Join-Path $PSScriptRoot 'GPL-3.0.txt')",
+  $sourceTree, '--', '.', ':(exclude)easytier/third_party'
+)
+& git -C $source @archiveArgs
+if ($LASTEXITCODE -ne 0) {
+  throw 'Could not archive the corresponding Android source'
+}
+$archive = [IO.Compression.ZipFile]::OpenRead($sourceZip)
+try {
+  if ($archive.Entries.FullName -match '(?i)/easytier/third_party/|(^|/)(Packet\.dll|Packet\.lib|WinDivert[^/]*\.sys)$') {
+    throw 'The source archive contains unnecessary Windows packet-capture libraries'
+  }
+  if ('easytier-strict/LICENSE' -notin $archive.Entries.FullName -or
+      'easytier-strict/GPL-3.0.txt' -notin $archive.Entries.FullName) {
+    throw 'The source archive is missing the LGPLv3 or GPLv3 license text'
+  }
+} finally {
+  $archive.Dispose()
+}
+
+$checksums = foreach ($file in $stagedLibrary, $sourceZip) {
+  $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+  "$hash  $(Split-Path -Leaf $file)"
+}
+$checksums | Set-Content -LiteralPath (Join-Path $workspacePath 'SHA256SUMS') -Encoding ascii
+$checksums
