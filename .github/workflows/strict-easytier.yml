@@ -1,3 +1,4 @@
+---
 name: Build EasyTier strict runtime
 
 on:
@@ -25,15 +26,15 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 55
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
           persist-credentials: false
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1
       - name: Select Rust 1.95.0
         run: rustup toolchain install 1.95.0 --profile minimal
       - name: Build the Windows bundle and corresponding source
         run: ./strict-easytier/build-windows.ps1 -Workspace (Join-Path $env:RUNNER_TEMP 'easytier-windows')
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: strict-easytier-windows-x64
           path: |
@@ -46,10 +47,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 55
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
           persist-credentials: false
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961  # v5
         with:
           distribution: temurin
           java-version: '17'
@@ -57,7 +58,8 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --target aarch64-linux-android
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $sdkManager = Get-ChildItem (Join-Path $env:ANDROID_HOME 'cmdline-tools') -Filter sdkmanager.bat -File -Recurse |
+          $tools = Join-Path $env:ANDROID_HOME 'cmdline-tools'
+          $sdkManager = Get-ChildItem $tools -Filter sdkmanager.bat -File -Recurse |
             Select-Object -First 1 -ExpandProperty FullName
           if (!$sdkManager) { throw 'sdkmanager.bat was not found' }
           & $sdkManager 'ndk;28.2.13676358'
@@ -65,19 +67,23 @@ jobs:
       - name: Select LLVM 21.1.8 for bindgen
         run: |
           $llvm = Join-Path $env:RUNNER_TEMP 'strict-easytier-llvm'
-          $installer = Join-Path $env:RUNNER_TEMP 'LLVM-21.1.8-win64.exe'
-          Invoke-WebRequest 'https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-win64.exe' -OutFile $installer
-          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne '7a5386c26497db1691f320121e5b113364dd0274b98e55f15f4dbc00c0450113') {
+          $installerName = 'LLVM-21.1.8-win64.exe'
+          $installer = Join-Path $env:RUNNER_TEMP $installerName
+          $release = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8'
+          Invoke-WebRequest "$release/$installerName" -OutFile $installer
+          $expectedDigest = '7a5386c26497db1691f320121e5b113364dd0274b98e55f15f4dbc00c0450113'
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $expectedDigest) {
             throw 'SHA-256 verification failed for LLVM 21.1.8'
           }
-          $process = Start-Process -FilePath $installer -ArgumentList '/S', "/D=$llvm" -WindowStyle Hidden -Wait -PassThru
+          $process = Start-Process -FilePath $installer -ArgumentList '/S', "/D=$llvm" `
+            -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "LLVM installation exited with $($process.ExitCode)" }
           "STRICT_LLVM_BIN=$(Join-Path $llvm 'bin')" >> $env:GITHUB_ENV
       - name: Build and verify the Android library and corresponding source
         run: |
           ./strict-easytier/build-android.ps1 -Workspace (Join-Path $env:RUNNER_TEMP 'easytier-android') `
             -NdkRoot (Join-Path $env:ANDROID_HOME 'ndk/28.2.13676358') -LlvmBin $env:STRICT_LLVM_BIN
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: strict-easytier-android-arm64
           path: |
