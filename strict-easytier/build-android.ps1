@@ -60,17 +60,20 @@ $rustFlags = @(
   '-C', 'link-arg=--target=aarch64-linux-android22',
   '-C', 'link-arg=-Wl,-z,max-page-size=16384'
 )
-# rustc gives the last matching remap priority. Put specific directories last
-# and account for paths emitted with either separator on Windows.
-$rustFlags += foreach ($mapping in $buildPaths.GetEnumerator()) {
+# Put specific directories last and handle both Windows path separators.
+$pathRemaps = foreach ($mapping in $buildPaths.GetEnumerator()) {
   if ($mapping.Value) {
     $from = $mapping.Value.TrimEnd('\', '/')
     $spellings = ($from.Replace('/', '\'), $from.Replace('\', '/') | Select-Object -Unique)
     foreach ($spelling in $spellings) {
-      "--remap-path-prefix=$spelling=$($mapping.Key)"
+      "$spelling=$($mapping.Key)"
     }
   }
 }
+$rustFlags += $pathRemaps | ForEach-Object { "--remap-path-prefix=$_" }
+# cc parses these Android Clang flags with shlex. Quoting each argument keeps
+# the backslashes and spaces in native source paths intact.
+$nativeFlags = $pathRemaps | ForEach-Object { "'-ffile-prefix-map=$($_.Replace("'", "'\''"))'" }
 $buildEnvironment = @{
   CARGO_TARGET_DIR = $targetDir
   CARGO_ENCODED_RUSTFLAGS = $rustFlags -join [char]31
@@ -80,6 +83,8 @@ $buildEnvironment = @{
   LIBCLANG_PATH = (Resolve-Path -LiteralPath $LlvmBin).Path
   CLANG_PATH = Join-Path $ndkBin 'clang.exe'
   CC_aarch64_linux_android = Join-Path $ndkBin 'aarch64-linux-android22-clang.cmd'
+  CC_SHELL_ESCAPED_FLAGS = '1'
+  CFLAGS_aarch64_linux_android = $nativeFlags -join ' '
   AR_aarch64_linux_android = Join-Path $ndkBin 'llvm-ar.exe'
   BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android = "--sysroot=$sysroot -I$sysroot/usr/include/aarch64-linux-android"
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = Join-Path $ndkBin 'clang.exe'
