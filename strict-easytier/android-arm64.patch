@@ -1,49 +1,132 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index ce04bd4..056f422 100644
+index ce04bd4..311dda5 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -2481,6 +2481,7 @@ dependencies = [
+@@ -2481,8 +2481,11 @@ dependencies = [
   "async-trait",
   "easytier",
   "easytier-core",
 + "jni",
   "log",
   "once_cell",
++ "prost 0.14.3",
++ "prost-build",
   "serde",
+  "serde_json",
+  "tokio",
 diff --git a/easytier-contrib/easytier-ffi/Cargo.toml b/easytier-contrib/easytier-ffi/Cargo.toml
-index d75af20..4b889b0 100644
+index d75af20..bfecd39 100644
 --- a/easytier-contrib/easytier-ffi/Cargo.toml
 +++ b/easytier-contrib/easytier-ffi/Cargo.toml
 @@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
  [features]
  default = ["c-abi", "ffi-dataplane"]
  c-abi = []
-+android-shared-jni = ["c-abi", "dep:jni"]
++android-shared-jni = ["c-abi", "dep:jni", "dep:prost", "dep:prost-build"]
  ffi-dataplane = [
      "easytier/ffi-dataplane",
      "easytier-core/proxy-smoltcp-stack",
-@@ -26,3 +27,6 @@ log = "0.4"
+@@ -26,3 +27,10 @@ log = "0.4"
  serde = { version = "1.0", features = ["derive"] }
  serde_json = "1"
  uuid = "1.17.0"
 +
 +[target.'cfg(target_os = "android")'.dependencies]
 +jni = { version = "0.21", optional = true }
++prost = { version = "0.14.3", optional = true }
++
++[build-dependencies]
++prost-build = { version = "0.14.3", optional = true }
+diff --git a/easytier-contrib/easytier-ffi/build.rs b/easytier-contrib/easytier-ffi/build.rs
+new file mode 100644
+index 0000000..ec0e4b9
+--- /dev/null
++++ b/easytier-contrib/easytier-ffi/build.rs
+@@ -0,0 +1,21 @@
++#[cfg(feature = "android-shared-jni")]
++fn main() -> Result<(), Box<dyn std::error::Error>> {
++    if std::env::var("CARGO_CFG_TARGET_OS")? != "android" {
++        return Ok(());
++    }
++
++    let proto = std::path::Path::new("../../easytier-proto/proto");
++    println!("cargo:rerun-if-changed={}", proto.display());
++    // Generate the old serde layout from the current schema. Legacy JNI
++    // expects required default values and numeric enums in instance snapshots.
++    prost_build::Config::new()
++        .btree_map(["."])
++        .compile_well_known_types()
++        .type_attribute(".", "#[derive(serde::Serialize)]")
++        .include_file("legacy_status_schema.rs")
++        .compile_protos(&[proto.join("api_manage.proto")], &[proto])?;
++    Ok(())
++}
++
++#[cfg(not(feature = "android-shared-jni"))]
++fn main() {}
+diff --git a/easytier-contrib/easytier-ffi/src/instance_api.rs b/easytier-contrib/easytier-ffi/src/instance_api.rs
+index 285d0ea..1dc2fb1 100644
+--- a/easytier-contrib/easytier-ffi/src/instance_api.rs
++++ b/easytier-contrib/easytier-ffi/src/instance_api.rs
+@@ -2,6 +2,11 @@ use std::ffi::{CString, c_char, c_int};
+ 
+ use easytier::common::config::{ConfigFileControl, TomlConfigLoader};
+ 
++#[cfg(all(target_os = "android", feature = "android-shared-jni"))]
++use crate::legacy_status::to_json as serialize_running_info;
++#[cfg(not(all(target_os = "android", feature = "android-shared-jni")))]
++use serde_json::to_string as serialize_running_info;
++
+ use crate::{
+     config_server::{in_config_server_callback, wait_for_config_server_delivery},
+     error::set_error_msg,
+@@ -223,7 +228,7 @@ pub(crate) unsafe fn collect_network_infos(
+             continue;
+         };
+         // convert value to json string
+-        let value = match serde_json::to_string(&value) {
++        let value = match serialize_running_info(value) {
+             Ok(value) => value,
+             Err(e) => {
+                 set_error_msg(&format!("failed to serialize instance info: {}", e));
+diff --git a/easytier-contrib/easytier-ffi/src/legacy_status.rs b/easytier-contrib/easytier-ffi/src/legacy_status.rs
+new file mode 100644
+index 0000000..ac458a7
+--- /dev/null
++++ b/easytier-contrib/easytier-ffi/src/legacy_status.rs
+@@ -0,0 +1,14 @@
++use easytier::proto::api::manage::NetworkInstanceRunningInfo;
++use prost::Message;
++
++#[allow(dead_code)]
++mod schema {
++    include!(concat!(env!("OUT_DIR"), "/legacy_status_schema.rs"));
++}
++
++pub(crate) fn to_json(info: &NetworkInstanceRunningInfo) -> Result<String, String> {
++    let wire = info.encode_to_vec();
++    let legacy = schema::api::manage::NetworkInstanceRunningInfo::decode(wire.as_slice())
++        .map_err(|error| error.to_string())?;
++    serde_json::to_string(&legacy).map_err(|error| error.to_string())
++}
 diff --git a/easytier-contrib/easytier-ffi/src/lib.rs b/easytier-contrib/easytier-ffi/src/lib.rs
-index b185b60..ecb26a4 100644
+index b185b60..c73014b 100644
 --- a/easytier-contrib/easytier-ffi/src/lib.rs
 +++ b/easytier-contrib/easytier-ffi/src/lib.rs
-@@ -40,6 +40,9 @@ mod state;
+@@ -40,6 +40,12 @@ mod state;
  mod strings;
  mod types;
  
 +#[cfg(all(target_os = "android", feature = "android-shared-jni"))]
 +mod strict_android;
 +
++#[cfg(all(target_os = "android", feature = "android-shared-jni"))]
++mod legacy_status;
++
  #[cfg(test)]
  mod tests;
  
-@@ -126,7 +129,10 @@ pub unsafe extern "C" fn retain_network_instance(
+@@ -126,7 +132,10 @@ pub unsafe extern "C" fn retain_network_instance(
  /// # Return
  /// Returns `0` on success, or `-1` on failure. On failure, call
  /// `get_error_msg` on the same thread to retrieve details.
@@ -55,7 +138,7 @@ index b185b60..ecb26a4 100644
  pub unsafe extern "C" fn delete_network_instance(
      inst_names: *const *const c_char,
      length: usize,
-@@ -150,7 +156,10 @@ pub unsafe extern "C" fn delete_network_instance(
+@@ -150,7 +159,10 @@ pub unsafe extern "C" fn delete_network_instance(
  /// # Return
  /// Returns the number of entries written, or `-1` on failure. On failure, call
  /// `get_error_msg` on the same thread to retrieve details.
@@ -67,7 +150,7 @@ index b185b60..ecb26a4 100644
  pub unsafe extern "C" fn list_instance(infos: *mut KeyValuePair, max_length: usize) -> c_int {
      unsafe { instance_api::list_instance(infos, max_length) }
  }
-@@ -221,7 +230,10 @@ pub unsafe extern "C" fn set_tun_fd(inst_name: *const c_char, fd: c_int) -> c_in
+@@ -221,7 +233,10 @@ pub unsafe extern "C" fn set_tun_fd(inst_name: *const c_char, fd: c_int) -> c_in
  /// # Return
  /// Returns `0` on success, or `-1` on failure. On failure, call
  /// `get_error_msg` on the same thread to retrieve details.
@@ -79,7 +162,7 @@ index b185b60..ecb26a4 100644
  pub unsafe extern "C" fn call_json_rpc(
      service_name: *const c_char,
      method_name: *const c_char,
-@@ -262,7 +274,10 @@ pub unsafe extern "C" fn call_json_rpc(
+@@ -262,7 +277,10 @@ pub unsafe extern "C" fn call_json_rpc(
  /// # Return
  /// Returns `0` after the client starts successfully, or `-1` on failure. On
  /// failure, call `get_error_msg` on the same thread to retrieve details.
@@ -91,7 +174,7 @@ index b185b60..ecb26a4 100644
  pub unsafe extern "C" fn start_config_server_client(
      config_server_url: *const c_char,
      hostname: *const c_char,
-@@ -293,7 +308,10 @@ pub unsafe extern "C" fn start_config_server_client(
+@@ -293,7 +311,10 @@ pub unsafe extern "C" fn start_config_server_client(
  /// Returns `0` if no client exists or if the active client is stopped
  /// successfully. Returns `-1` on failure. On failure, call `get_error_msg` on
  /// the same thread to retrieve details.
@@ -103,7 +186,7 @@ index b185b60..ecb26a4 100644
  pub extern "C" fn stop_config_server_client() -> c_int {
      config_server::stop_config_server_client()
  }
-@@ -303,7 +321,10 @@ pub extern "C" fn stop_config_server_client() -> c_int {
+@@ -303,7 +324,10 @@ pub extern "C" fn stop_config_server_client() -> c_int {
  /// # Return
  /// Returns `1` when a client exists and reports connected, otherwise returns
  /// `0`.

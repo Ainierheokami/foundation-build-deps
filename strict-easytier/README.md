@@ -18,7 +18,8 @@ Rust 1.95.0 and the upstream Cargo lockfile.
   preserves the manual JNI bridge's C ABI and also exports the strict JNI
   methods. The manual VPN and strict direct streams each own their instance
   manager, and the strict manager accepts only encrypted v1 direct sessions
-  without a TUN or data relay.
+  without a TUN or data relay. Manual status snapshots retain the original
+  serde JSON layout, generated from the same protobuf schema.
 
 Publish each binary alongside the corresponding source archive produced by the
 build. The EasyTier source and modifications in these patches are under
