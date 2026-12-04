@@ -33,7 +33,7 @@ $ndkToolchain = Join-Path $ndk 'toolchains/llvm/prebuilt/windows-x86_64'
 $ndkBin = Join-Path $ndkToolchain 'bin'
 $sysroot = (Join-Path $ndkToolchain 'sysroot').Replace('\', '/')
 $readElf = Join-Path $ndkBin 'llvm-readelf.exe'
-$soname = 'libeasytier_strict_android_jni.so'
+$soname = 'libeasytier_ffi.so'
 
 New-Item -ItemType Directory -Path $workspacePath | Out-Null
 $protocZip = Join-Path $workspacePath 'protoc-32.1-win64.zip'
@@ -69,12 +69,13 @@ try {
   }
   $cargoArgs = @(
     '+1.95.0', 'rustc', '--locked', '--release', '--jobs', '1',
-    '-p', 'easytier-android-jni', '--lib', '--target', 'aarch64-linux-android',
+    '-p', 'easytier-ffi', '--no-default-features', '--features', 'android-shared-jni',
+    '--lib', '--target', 'aarch64-linux-android',
     '--', '-C', "link-arg=-Wl,-soname,$soname"
   )
   & $cargo @cargoArgs
   if ($LASTEXITCODE -ne 0) {
-    throw "Building the strict Android JNI failed with exit code $LASTEXITCODE"
+    throw "Building the shared Android EasyTier library failed with exit code $LASTEXITCODE"
   }
 } finally {
   Pop-Location
@@ -87,37 +88,42 @@ $binary = Join-Path $targetDir "aarch64-linux-android/release/$soname"
 $elfHeader = (& $readElf -h $binary) -join [Environment]::NewLine
 if ($LASTEXITCODE -ne 0 -or $elfHeader -notmatch 'Class:\s+ELF64\b' -or
     $elfHeader -notmatch 'Machine:\s+AArch64\b' -or $elfHeader -notmatch 'Type:\s+DYN\b') {
-  throw 'The strict Android producer did not create an ARM64 ELF64 library'
+  throw 'The shared Android EasyTier build did not create an ARM64 ELF64 library'
 }
 $dynamic = (& $readElf -d $binary) -join [Environment]::NewLine
 if ($LASTEXITCODE -ne 0 -or $dynamic -notmatch "\bSONAME\b.*\[$([regex]::Escape($soname))\]" -or
     $dynamic -match '\bNEEDED\b.*\[libeasytier[^]]*\.so\]') {
-  throw 'The strict library has an incorrect SONAME or shares a native EasyTier dependency with the legacy library'
+  throw 'The shared library has an incorrect SONAME or links another EasyTier library'
 }
 
 $symbols = & $readElf --dyn-syms --wide $binary
 if ($LASTEXITCODE -ne 0) {
-  throw 'Could not read the strict Android JNI dynamic symbol table'
+  throw 'Could not read the shared Android EasyTier dynamic symbol table'
 }
-$expectedSymbols = @(
+$manualExports = @(
+  'parse_config', 'run_network_instance', 'retain_network_instance', 'set_tun_fd',
+  'collect_network_infos', 'get_error_msg', 'free_string'
+)
+$strictExports = @(
   'strictDataVersion', 'runNetworkInstance', 'deleteNetworkInstance', 'collectNetworkInfos', 'listInstances'
 ) | ForEach-Object { "Java_com_easytier_jni_StrictEasyTierJNI_$_" }
-$jniExports = @($symbols | ForEach-Object {
-  if ($_ -match '\bGLOBAL\s+DEFAULT\s+(?!UND\b)\S+\s+(Java_[A-Za-z0-9_]+)$') {
+$expectedExports = @($manualExports) + @($strictExports)
+$apiExports = @($symbols | ForEach-Object {
+  if ($_ -match '\bGLOBAL\s+DEFAULT\s+(?!UND\b)\S+\s+([A-Za-z][A-Za-z0-9_]+)$') {
     $Matches[1]
   }
 })
-if ($jniExports.Count -ne $expectedSymbols.Count -or (Compare-Object $expectedSymbols $jniExports)) {
-  throw 'The strict library JNI exports differ from the five supported StrictEasyTierJNI methods'
+if ($apiExports.Count -ne $expectedExports.Count -or (Compare-Object $expectedExports $apiExports)) {
+  throw 'The EasyTier library exports differ from the manual C ABI and strict JNI contract'
 }
 
 $programHeaders = & $readElf -lW $binary
 if ($LASTEXITCODE -ne 0) {
-  throw 'Could not read the strict Android JNI program headers'
+  throw 'Could not read the shared Android EasyTier program headers'
 }
 $loadSegments = @($programHeaders | Where-Object { $_ -match '^\s*LOAD\s' })
 if (!$loadSegments) {
-  throw 'The strict library has no load segments'
+  throw 'The shared library has no load segments'
 }
 foreach ($segment in $loadSegments) {
   if ($segment -notmatch '^\s*LOAD\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+).*?\s+(0x[0-9a-f]+)\s*$') {
@@ -127,7 +133,7 @@ foreach ($segment in $loadSegments) {
   $virtualAddress = [Convert]::ToUInt64($Matches[2].Substring(2), 16)
   $alignment = [Convert]::ToUInt64($Matches[3].Substring(2), 16)
   if ($alignment -lt 16384 -or ($offset % 16384) -ne ($virtualAddress % 16384)) {
-    throw 'A strict library load segment is incompatible with 16 KiB pages'
+    throw 'A shared library load segment is incompatible with 16 KiB pages'
   }
 }
 
