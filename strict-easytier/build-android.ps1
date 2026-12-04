@@ -114,10 +114,16 @@ try {
 }
 
 $binary = Join-Path $targetDir "aarch64-linux-android/release/$soname"
-$binaryText = [IO.File]::ReadAllText($binary).Replace('\', '/')
-foreach ($mapping in $buildPaths.GetEnumerator()) {
+$separatorPattern = '[\\/]+'
+$binaryText = [IO.File]::ReadAllText($binary) -replace $separatorPattern, '/'
+$scanPaths = $buildPaths + @{
+  '/build/ndk' = $ndk
+  '/build/llvm' = $buildEnvironment.LIBCLANG_PATH
+  '/build/temp' = $env:TEMP
+}
+foreach ($mapping in $scanPaths.GetEnumerator()) {
   if ($mapping.Value) {
-    $prefix = $mapping.Value.Replace('\', '/').TrimEnd('/') + '/'
+    $prefix = ($mapping.Value -replace $separatorPattern, '/').TrimEnd('/') + '/'
     if ($binaryText.IndexOf($prefix, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
       throw "The shared Android EasyTier library exposes a build path under $($mapping.Key)"
     }
