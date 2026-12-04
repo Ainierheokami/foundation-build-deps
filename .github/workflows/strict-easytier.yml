@@ -43,7 +43,7 @@ jobs:
           if-no-files-found: error
 
   android:
-    name: Android arm64 strict JNI
+    name: Android arm64 shared EasyTier
     runs-on: windows-2022
     timeout-minutes: 55
     steps:
@@ -87,7 +87,7 @@ jobs:
         with:
           name: strict-easytier-android-arm64
           path: |
-            ${{ runner.temp }}/easytier-android/libeasytier_strict_android_jni.so
+            ${{ runner.temp }}/easytier-android/libeasytier_ffi.so
             ${{ runner.temp }}/easytier-android/strict-easytier-android-source.zip
             ${{ runner.temp }}/easytier-android/SHA256SUMS
           if-no-files-found: error
