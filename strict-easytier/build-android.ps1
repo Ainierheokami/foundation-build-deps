@@ -47,8 +47,33 @@ Expand-Archive -LiteralPath $protocZip -DestinationPath $protocRoot
 $source = Join-Path $workspacePath 'source'
 $sourceTree = & (Join-Path $PSScriptRoot 'prepare-source.ps1') -Destination $source -Target android-arm64
 $targetDir = Join-Path $workspacePath 'target'
+$buildPaths = [ordered]@{
+  '/build/user-profile' = $env:USERPROFILE
+  '/build/home' = $env:HOME
+  '/build/cargo' = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+  '/build/rustup' = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+  '/build/producer' = Split-Path -Parent $PSScriptRoot
+  '/build/workspace' = $workspacePath
+  '/build/source' = $source
+}
+$rustFlags = @(
+  '-C', 'link-arg=--target=aarch64-linux-android22',
+  '-C', 'link-arg=-Wl,-z,max-page-size=16384'
+)
+# rustc gives the last matching remap priority. Put specific directories last
+# and account for paths emitted with either separator on Windows.
+$rustFlags += foreach ($mapping in $buildPaths.GetEnumerator()) {
+  if ($mapping.Value) {
+    $from = $mapping.Value.TrimEnd('\', '/')
+    $spellings = ($from.Replace('/', '\'), $from.Replace('\', '/') | Select-Object -Unique)
+    foreach ($spelling in $spellings) {
+      "--remap-path-prefix=$spelling=$($mapping.Key)"
+    }
+  }
+}
 $buildEnvironment = @{
   CARGO_TARGET_DIR = $targetDir
+  CARGO_ENCODED_RUSTFLAGS = $rustFlags -join [char]31
   CARGO_NET_GIT_FETCH_WITH_CLI = 'true'
   PROTOC = Join-Path $protocRoot 'bin/protoc.exe'
   PROTOC_INCLUDE = Join-Path $protocRoot 'include'
@@ -58,7 +83,6 @@ $buildEnvironment = @{
   AR_aarch64_linux_android = Join-Path $ndkBin 'llvm-ar.exe'
   BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android = "--sysroot=$sysroot -I$sysroot/usr/include/aarch64-linux-android"
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = Join-Path $ndkBin 'clang.exe'
-  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = '-C link-arg=--target=aarch64-linux-android22 -C link-arg=-Wl,-z,max-page-size=16384'
 }
 $previousEnvironment = @{}
 Push-Location -LiteralPath $source
@@ -85,6 +109,15 @@ try {
 }
 
 $binary = Join-Path $targetDir "aarch64-linux-android/release/$soname"
+$binaryText = [IO.File]::ReadAllText($binary).Replace('\', '/')
+foreach ($mapping in $buildPaths.GetEnumerator()) {
+  if ($mapping.Value) {
+    $prefix = $mapping.Value.Replace('\', '/').TrimEnd('/') + '/'
+    if ($binaryText.IndexOf($prefix, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+      throw "The shared Android EasyTier library exposes a build path under $($mapping.Key)"
+    }
+  }
+}
 $elfHeader = (& $readElf -h $binary) -join [Environment]::NewLine
 if ($LASTEXITCODE -ne 0 -or $elfHeader -notmatch 'Class:\s+ELF64\b' -or
     $elfHeader -notmatch 'Machine:\s+AArch64\b' -or $elfHeader -notmatch 'Type:\s+DYN\b') {
