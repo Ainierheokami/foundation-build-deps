@@ -55,7 +55,8 @@ $pathRemaps = foreach ($mapping in $buildPaths.GetEnumerator()) {
     }
   }
 }
-$rustFlags = $pathRemaps | ForEach-Object { "--remap-path-prefix=$_" }
+# Encoded flags replace the pinned source's .cargo/config.toml target flags.
+$rustFlags = @('-C', 'target-feature=+crt-static') + @($pathRemaps | ForEach-Object { "--remap-path-prefix=$_" })
 # MSVC also records wide source strings in assertion diagnostics. cc parses
 # these quoted arguments with shlex, preserving spaces and backslashes.
 $nativeFlags = @('/experimental:deterministic') + @($pathRemaps | ForEach-Object { "'/pathmap:$($_.Replace("'", "'\''"))'" })
@@ -118,6 +119,9 @@ if ($LASTEXITCODE -ne 0 -or !$imports) {
 }
 if ($imports -match '(?i)\b(packet|wpcap|windivert)\.dll\b') {
   throw 'The strict core imports a packet-capture or WinDivert DLL'
+}
+if ($imports -match '(?i)\b(?:api-ms-win-crt-[\w-]+|ucrtbase|vcruntime[\w-]*|msvc[pr]\d[\w-]*|concrt\d[\w-]*)\.dll\b') {
+  throw 'The strict core imports a Visual C++ runtime DLL'
 }
 
 $bundle = Join-Path $workspacePath 'windows-x64'
