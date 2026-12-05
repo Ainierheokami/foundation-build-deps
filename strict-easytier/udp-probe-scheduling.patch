@@ -1,3 +1,16 @@
+diff --git a/easytier-core/Cargo.toml b/easytier-core/Cargo.toml
+index 6989d924042b8da3b72bbacc1c85ace1b7514979..f111e41df2cee4b04105875bf263b04c5332f00d 100644
+--- a/easytier-core/Cargo.toml
++++ b/easytier-core/Cargo.toml
+@@ -133,5 +133,8 @@ test-utils = []
+ tracing-log = ["tracing/log"]
+ zstd = ["dep:zstd"]
+ 
++[dev-dependencies]
++tokio = { version = "1", default-features = false, features = ["test-util"] }
++
+ [target.'cfg(not(target_os = "wasi"))'.dev-dependencies]
+ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
 diff --git a/easytier-core/src/connectivity/hole_punch/udp/client.rs b/easytier-core/src/connectivity/hole_punch/udp/client.rs
 index a40fce5b83f9faa4544057666e2f8e89ecef1103..10fc16bcfc6647f7643b95bb63e15eefa87fe259 100644
 --- a/easytier-core/src/connectivity/hole_punch/udp/client.rs
@@ -100,7 +113,7 @@ index e79259a93a0e5217515d928d74dc1886708b63d9..d81bac053cfe47ff83848f2cb4bb5277
                      self.runtime.clone(),
                      self.signaling.clone(),
 diff --git a/easytier-core/src/connectivity/hole_punch/udp/server.rs b/easytier-core/src/connectivity/hole_punch/udp/server.rs
-index 5da74fb879f6f1391f5d4ddb0c95f447359dd668..c587123b7938b70b2d46bf36841f6d8054a050b1 100644
+index 5da74fb879f6f1391f5d4ddb0c95f447359dd668..0755b1030a2169ef7a276c8fba06f5a4b3e141a3 100644
 --- a/easytier-core/src/connectivity/hole_punch/udp/server.rs
 +++ b/easytier-core/src/connectivity/hole_punch/udp/server.rs
 @@ -35,6 +35,9 @@ use super::{
@@ -228,7 +241,7 @@ index 5da74fb879f6f1391f5d4ddb0c95f447359dd668..c587123b7938b70b2d46bf36841f6d80
          cur_port_idx = cur_port_idx.wrapping_add(1);
          crate::foundation::time::sleep(Duration::from_millis(1)).await;
      }
-@@ -1329,6 +1376,41 @@ mod tests {
+@@ -1329,6 +1376,96 @@ mod tests {
          assert_eq!(sent[3].1, SocketAddr::from(([198, 51, 100, 1], 12)));
      }
  
@@ -264,6 +277,61 @@ index 5da74fb879f6f1391f5d4ddb0c95f447359dd668..c587123b7938b70b2d46bf36841f6d80
 +                .map(|packets| packets[0].1.port())
 +                .collect::<Vec<_>>(),
 +            vec![14, 15, 16, 10, 11, 12, 13]
++        );
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn hard_symmetric_timeout_resumes_from_partially_probed_port() {
++        #[derive(Default)]
++        struct DelayedSocket {
++            attempts: AtomicUsize,
++            completed: StdMutex<Vec<u16>>,
++        }
++
++        #[async_trait]
++        impl VirtualUdpSocket for DelayedSocket {
++            fn local_addr(&self) -> io::Result<SocketAddr> {
++                Ok(SocketAddr::from(([127, 0, 0, 1], 10006)))
++            }
++
++            async fn send_to(&self, packet: &[u8], addr: SocketAddr) -> io::Result<usize> {
++                // The second send on the second port outlasts this request.
++                if self.attempts.fetch_add(1, Ordering::Relaxed) == 4 {
++                    tokio::time::sleep(HARD_SYMMETRIC_SEND_BUDGET * 2).await;
++                }
++                self.completed.lock().unwrap().push(addr.port());
++                Ok(packet.len())
++            }
++
++            async fn recv_from(&self, _buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++                unreachable!("only sends are expected")
++            }
++        }
++
++        let socket = DelayedSocket::default();
++        let ports = [10, 11, 12];
++        let mut request = SendPunchPacketHardSym {
++            listener_mapped_addr: socket.local_addr().unwrap(),
++            public_ips: vec![Ipv4Addr::new(198, 51, 100, 1)],
++            transaction_id: 9,
++            round: 1,
++            port_index: 0,
++        };
++
++        let next = send_hard_symmetric_batches(&ports, &socket, &request, 3)
++            .await
++            .unwrap();
++        assert_eq!(next, 1);
++        assert_eq!(*socket.completed.lock().unwrap(), [10, 10, 10, 11]);
++
++        request.port_index = next as u32;
++        let next = send_hard_symmetric_batches(&ports, &socket, &request, 2)
++            .await
++            .unwrap();
++        assert_eq!(next, 0);
++        assert_eq!(
++            &socket.completed.lock().unwrap()[4..],
++            &[11, 11, 11, 12, 12, 12]
 +        );
 +    }
 +
