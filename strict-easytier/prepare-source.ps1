@@ -40,6 +40,9 @@ if ((Invoke-Git write-tree) -ne $strictTree) {
   throw 'Patched strict-data v1 tree does not match the expected source'
 }
 
+Invoke-Git apply --index (Join-Path $PSScriptRoot 'udp-probe-scheduling.patch')
+Invoke-Git apply --index (Join-Path $PSScriptRoot 'udp-stun-candidates.patch')
+Invoke-Git apply --index (Join-Path $PSScriptRoot 'udp-nat-classification.patch')
 Invoke-Git apply --index (Join-Path $PSScriptRoot "$Target.patch")
 Invoke-Git diff --cached --check
 Invoke-Git write-tree
