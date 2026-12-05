@@ -24,10 +24,13 @@ function Get-PinnedArchive {
 }
 
 $protoc = Get-PinnedArchive `
-  'https://github.com/protocolbuffers/protobuf/releases/download/v32.1/protoc-32.1-win64.zip' `
-  'protoc' '69569cbc178cd5785ecb7d93569913110677eafeb4b8f82970c361fad4c7cd66'
-$wintun = Get-PinnedArchive 'https://www.wintun.net/builds/wintun-0.14.1.zip' `
-  'wintun-sdk' '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
+  -Url 'https://github.com/protocolbuffers/protobuf/releases/download/v32.1/protoc-32.1-win64.zip' `
+  -Name 'protoc' `
+  -Sha256 '69569cbc178cd5785ecb7d93569913110677eafeb4b8f82970c361fad4c7cd66'
+$wintun = Get-PinnedArchive `
+  -Url 'https://www.wintun.net/builds/wintun-0.14.1.zip' `
+  -Name 'wintun-sdk' `
+  -Sha256 '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
 $wintunDll = Join-Path $wintun 'wintun/bin/amd64/wintun.dll'
 if ((Get-AuthenticodeSignature -LiteralPath $wintunDll).Status -ne 'Valid') {
   throw 'The official x64 Wintun DLL did not pass Authenticode verification'
@@ -139,6 +142,9 @@ $archiveArgs = @(
   "--add-file=$PSCommandPath",
   "--add-file=$(Join-Path $PSScriptRoot 'prepare-source.ps1')",
   "--add-file=$(Join-Path $PSScriptRoot 'strict-data-v1.patch')",
+  "--add-file=$(Join-Path $PSScriptRoot 'udp-probe-scheduling.patch')",
+  "--add-file=$(Join-Path $PSScriptRoot 'udp-stun-candidates.patch')",
+  "--add-file=$(Join-Path $PSScriptRoot 'udp-nat-classification.patch')",
   "--add-file=$(Join-Path $PSScriptRoot 'windows-x64.patch')",
   "--add-file=$(Join-Path $PSScriptRoot 'GPL-3.0.txt')",
   $sourceTree, '--', '.', ':(exclude)easytier/third_party'

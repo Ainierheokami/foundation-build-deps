@@ -1,0 +1,340 @@
+diff --git a/easytier-core/Cargo.toml b/easytier-core/Cargo.toml
+index 6989d924042b8da3b72bbacc1c85ace1b7514979..f111e41df2cee4b04105875bf263b04c5332f00d 100644
+--- a/easytier-core/Cargo.toml
++++ b/easytier-core/Cargo.toml
+@@ -133,5 +133,8 @@ test-utils = []
+ tracing-log = ["tracing/log"]
+ zstd = ["dep:zstd"]
+ 
++[dev-dependencies]
++tokio = { version = "1", default-features = false, features = ["test-util"] }
++
+ [target.'cfg(not(target_os = "wasi"))'.dev-dependencies]
+ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
+diff --git a/easytier-core/src/connectivity/hole_punch/udp/client.rs b/easytier-core/src/connectivity/hole_punch/udp/client.rs
+index a40fce5b83f9faa4544057666e2f8e89ecef1103..10fc16bcfc6647f7643b95bb63e15eefa87fe259 100644
+--- a/easytier-core/src/connectivity/hole_punch/udp/client.rs
++++ b/easytier-core/src/connectivity/hole_punch/udp/client.rs
+@@ -36,6 +36,7 @@ pub enum UdpHolePunchClientError {
+ pub type UdpHolePunchClientResult<T> = Result<T, UdpHolePunchClientError>;
+ 
+ const UDP_ARRAY_SIZE_FOR_HARD_SYM: usize = 84;
++const HARD_SYMMETRIC_FAST_CHECK_BUDGET: std::time::Duration = std::time::Duration::from_millis(800);
+ const UDP_ARRAY_SIZE_FOR_BOTH_EASY_SYM: usize = 25;
+ const DST_PORT_OFFSET: u16 = 20;
+ const REMOTE_WAIT_TIME_MS: u64 = 5000;
+@@ -316,9 +317,15 @@ where
+                 continue;
+             };
+ 
++            // A matching transaction can reveal a new source port on the signaled peer IP.
++            let candidate = if socket.remote_addr.ip() == remote_mapped_addr.ip() {
++                socket.remote_addr
++            } else {
++                remote_mapped_addr
++            };
+             match self
+                 .runtime
+-                .connect_with_socket(socket.socket.clone(), remote_mapped_addr)
++                .connect_with_socket(socket.socket.clone(), candidate)
+                 .await
+             {
+                 Ok(socket) => {
+@@ -359,13 +366,19 @@ where
+ 
+         let remote_mapped_addr = resp.listener_mapped_addr;
+ 
+-        if self.try_direct_connect.load(Ordering::Relaxed) {
++        let hard_symmetric = my_nat_info.is_hard_sym();
++        if self.try_direct_connect.load(Ordering::Relaxed) && (!hard_symmetric || round == 0) {
+             let socket = self.runtime.bind_direct_connect_udp().await?;
+-            if let Ok(socket) = self
+-                .runtime
+-                .connect_with_socket(socket, remote_mapped_addr)
+-                .await
+-            {
++            let connect = self.runtime.connect_with_socket(socket, remote_mapped_addr);
++            let connected = if hard_symmetric {
++                crate::foundation::time::timeout(HARD_SYMMETRIC_FAST_CHECK_BUDGET, connect)
++                    .await
++                    .ok()
++                    .and_then(Result::ok)
++            } else {
++                connect.await.ok()
++            };
++            if let Some(socket) = connected {
+                 return Ok(Some(socket));
+             }
+         }
+@@ -406,11 +419,14 @@ where
+                 .check_hole_punch_result(&udp_array, &packet, tid, remote_mapped_addr, &punch_task)
+                 .await?;
+ 
+-            let task_ret = punch_task.await;
+-            tracing::debug!(?ret_socket, ?task_ret, "predictable punch task got result");
+             if let Some(socket) = ret_socket {
+                 return Ok(Some(socket));
+             }
++            let task_ret = punch_task.await;
++            tracing::debug!(
++                ?task_ret,
++                "predictable punch task completed without a socket"
++            );
+         }
+ 
+         let signaling = self.signaling.clone();
+@@ -428,8 +444,12 @@ where
+             .check_hole_punch_result(&udp_array, &packet, tid, remote_mapped_addr, &punch_task)
+             .await?;
+ 
++        if let Some(socket) = ret_socket {
++            // The caller can start authenticating the UDP tunnel while the peer's batch expires.
++            return Ok(Some(socket));
++        }
+         let punch_task_result = punch_task.await;
+-        tracing::debug!(?punch_task_result, ?ret_socket, "punch task got result");
++        tracing::debug!(?punch_task_result, "punch task completed without a socket");
+ 
+         if let Ok(Some(next_port_idx)) = punch_task_result {
+             *last_port_idx = next_port_idx as usize;
+diff --git a/easytier-core/src/connectivity/hole_punch/udp/connector.rs b/easytier-core/src/connectivity/hole_punch/udp/connector.rs
+index e79259a93a0e5217515d928d74dc1886708b63d9..d81bac053cfe47ff83848f2cb4bb5277a26de990 100644
+--- a/easytier-core/src/connectivity/hole_punch/udp/connector.rs
++++ b/easytier-core/src/connectivity/hole_punch/udp/connector.rs
+@@ -267,7 +267,9 @@ where
+                 break;
+             }
+ 
+-            if self.try_cone_before_sym.load(Ordering::Relaxed) {
++            if !task_info.my_nat_type.is_hard_sym()
++                && self.try_cone_before_sym.load(Ordering::Relaxed)
++            {
+                 let ret = punch_cone_to_cone(
+                     self.runtime.clone(),
+                     self.signaling.clone(),
+diff --git a/easytier-core/src/connectivity/hole_punch/udp/server.rs b/easytier-core/src/connectivity/hole_punch/udp/server.rs
+index 5da74fb879f6f1391f5d4ddb0c95f447359dd668..0755b1030a2169ef7a276c8fba06f5a4b3e141a3 100644
+--- a/easytier-core/src/connectivity/hole_punch/udp/server.rs
++++ b/easytier-core/src/connectivity/hole_punch/udp/server.rs
+@@ -35,6 +35,9 @@ use super::{
+ };
+ 
+ const MAX_K1_FOR_RANDOM_HARD_SYM: u32 = 180;
++const HARD_SYMMETRIC_PORTS_PER_BATCH: usize = 4;
++// Leave time for the completed cursor to reach the client within the 4 s RPC budget.
++const HARD_SYMMETRIC_SEND_BUDGET: Duration = Duration::from_secs(3);
+ 
+ pub struct SelectedUdpPunchListener<S> {
+     /// Kept for listener-selection side effects and tests; production callers
+@@ -220,26 +223,20 @@ where
+             anyhow::bail!("try_punch_symmetric got zero len public ip");
+         }
+ 
+-        let last_port_index = request.port_index as usize;
+         let round = request.round.max(1);
+         let mut max_k2: u32 = rand::thread_rng().gen_range(600..800);
+         if round > 2 {
+             max_k2 = (max_k2 * 2 / round).max(MAX_K1_FOR_RANDOM_HARD_SYM);
+         }
+ 
+-        let mut next_port_index = 0;
+-        for _ in 0..2 {
+-            next_port_index = send_symmetric_hole_punch_packet(
+-                &self.shuffled_port_vec,
+-                listener.clone(),
+-                request.transaction_id,
+-                &request.public_ips,
+-                last_port_index,
+-                max_k2 as usize,
+-            )
+-            .await
+-            .with_context(|| "failed to send symmetric hole punch packet randomly")?;
+-        }
++        let next_port_index = send_hard_symmetric_batches(
++            &self.shuffled_port_vec,
++            listener.as_ref(),
++            &request,
++            2 * max_k2 as usize,
++        )
++        .await
++        .with_context(|| "failed to send symmetric hole punch packet randomly")?;
+ 
+         Ok(SendPunchPacketHardSymResponse {
+             next_port_index: next_port_index as u32,
+@@ -758,6 +755,62 @@ where
+     Ok(())
+ }
+ 
++async fn send_symmetric_probe_at_port<S: VirtualUdpSocket>(
++    udp: &S,
++    transaction_id: u32,
++    public_ips: &[Ipv4Addr],
++    port: u16,
++) -> anyhow::Result<()> {
++    for pub_ip in public_ips {
++        let addr = SocketAddr::V4(SocketAddrV4::new(*pub_ip, port));
++        for _ in 0..3 {
++            let packet = new_hole_punch_packet(transaction_id, HOLE_PUNCH_PACKET_BODY_LEN);
++            udp.send_to(&packet.into_bytes(), addr).await?;
++        }
++    }
++    Ok(())
++}
++
++async fn send_hard_symmetric_batches<S: VirtualUdpSocket>(
++    ports: &[u16],
++    udp: &S,
++    request: &SendPunchPacketHardSym,
++    max_destinations: usize,
++) -> anyhow::Result<usize> {
++    let mut cursor = request.port_index as usize % ports.len();
++    let mut ports_remaining = max_destinations
++        .div_ceil(request.public_ips.len())
++        .min(ports.len());
++    let send_batches = async {
++        while ports_remaining != 0 {
++            let batch = ports_remaining.min(HARD_SYMMETRIC_PORTS_PER_BATCH);
++            for _ in 0..batch {
++                send_symmetric_probe_at_port(
++                    udp,
++                    request.transaction_id,
++                    &request.public_ips,
++                    ports[cursor],
++                )
++                .await?;
++                cursor = (cursor + 1) % ports.len();
++            }
++            ports_remaining -= batch;
++            if ports_remaining != 0 {
++                crate::foundation::time::sleep(Duration::from_millis(1)).await;
++            }
++        }
++        Ok::<(), anyhow::Error>(())
++    };
++
++    // Dropping an incomplete batch leaves the cursor at the first unfinished port.
++    if let Ok(result) =
++        crate::foundation::time::timeout(HARD_SYMMETRIC_SEND_BUDGET, send_batches).await
++    {
++        result?;
++    }
++    Ok(cursor)
++}
++
+ #[tracing::instrument(err, ret(level = tracing::Level::DEBUG), skip(ports, udp))]
+ pub async fn send_symmetric_hole_punch_packet<S>(
+     ports: &[u16],
+@@ -775,14 +828,8 @@ where
+     let mut cur_port_idx = port_start_idx;
+     while sent_packets < max_packets {
+         let port = ports[cur_port_idx % ports.len()];
+-        for pub_ip in public_ips {
+-            let addr = SocketAddr::V4(SocketAddrV4::new(*pub_ip, port));
+-            for _ in 0..3 {
+-                let packet = new_hole_punch_packet(transaction_id, HOLE_PUNCH_PACKET_BODY_LEN);
+-                udp.send_to(&packet.into_bytes(), addr).await?;
+-            }
+-            sent_packets += 1;
+-        }
++        send_symmetric_probe_at_port(udp.as_ref(), transaction_id, public_ips, port).await?;
++        sent_packets += public_ips.len();
+         cur_port_idx = cur_port_idx.wrapping_add(1);
+         crate::foundation::time::sleep(Duration::from_millis(1)).await;
+     }
+@@ -1329,6 +1376,96 @@ mod tests {
+         assert_eq!(sent[3].1, SocketAddr::from(([198, 51, 100, 1], 12)));
+     }
+ 
++    #[tokio::test]
++    async fn hard_symmetric_batches_advance_across_batches_and_requests() {
++        let socket = MockSocket {
++            local_addr: SocketAddr::from(([127, 0, 0, 1], 10006)),
++            sent: tokio::sync::Mutex::new(Vec::new()),
++            fail_next_send: AtomicUsize::new(0),
++        };
++        let ports = [10, 11, 12, 13, 14, 15, 16];
++        let mut request = SendPunchPacketHardSym {
++            listener_mapped_addr: socket.local_addr,
++            public_ips: vec![Ipv4Addr::new(198, 51, 100, 1)],
++            transaction_id: 9,
++            round: 1,
++            port_index: 4,
++        };
++        // Five ports cross both the batch boundary and the end of the table.
++        let next = send_hard_symmetric_batches(&ports, &socket, &request, 5)
++            .await
++            .unwrap();
++        assert_eq!(next, 2);
++        request.port_index = next as u32;
++        let next = send_hard_symmetric_batches(&ports, &socket, &request, 2)
++            .await
++            .unwrap();
++        assert_eq!(next, 4);
++        let sent = socket.sent.lock().await;
++        assert_eq!(sent.len(), 21);
++        assert_eq!(
++            sent.chunks_exact(3)
++                .map(|packets| packets[0].1.port())
++                .collect::<Vec<_>>(),
++            vec![14, 15, 16, 10, 11, 12, 13]
++        );
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn hard_symmetric_timeout_resumes_from_partially_probed_port() {
++        #[derive(Default)]
++        struct DelayedSocket {
++            attempts: AtomicUsize,
++            completed: StdMutex<Vec<u16>>,
++        }
++
++        #[async_trait]
++        impl VirtualUdpSocket for DelayedSocket {
++            fn local_addr(&self) -> io::Result<SocketAddr> {
++                Ok(SocketAddr::from(([127, 0, 0, 1], 10006)))
++            }
++
++            async fn send_to(&self, packet: &[u8], addr: SocketAddr) -> io::Result<usize> {
++                // The second send on the second port outlasts this request.
++                if self.attempts.fetch_add(1, Ordering::Relaxed) == 4 {
++                    tokio::time::sleep(HARD_SYMMETRIC_SEND_BUDGET * 2).await;
++                }
++                self.completed.lock().unwrap().push(addr.port());
++                Ok(packet.len())
++            }
++
++            async fn recv_from(&self, _buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++                unreachable!("only sends are expected")
++            }
++        }
++
++        let socket = DelayedSocket::default();
++        let ports = [10, 11, 12];
++        let mut request = SendPunchPacketHardSym {
++            listener_mapped_addr: socket.local_addr().unwrap(),
++            public_ips: vec![Ipv4Addr::new(198, 51, 100, 1)],
++            transaction_id: 9,
++            round: 1,
++            port_index: 0,
++        };
++
++        let next = send_hard_symmetric_batches(&ports, &socket, &request, 3)
++            .await
++            .unwrap();
++        assert_eq!(next, 1);
++        assert_eq!(*socket.completed.lock().unwrap(), [10, 10, 10, 11]);
++
++        request.port_index = next as u32;
++        let next = send_hard_symmetric_batches(&ports, &socket, &request, 2)
++            .await
++            .unwrap();
++        assert_eq!(next, 0);
++        assert_eq!(
++            &socket.completed.lock().unwrap()[4..],
++            &[11, 11, 11, 12, 12, 12]
++        );
++    }
++
+     #[tokio::test]
+     async fn symmetric_packet_sender_returns_send_error() {
+         let socket = Arc::new(MockSocket {

@@ -594,7 +594,7 @@ jobs:
           TOOLCHAIN="$ROOT_PATH/cmake/toolchains/${{ matrix.target }}.cmake"
 
           # fail if file does not exist
-          if [ ! -f $TOOLCHAIN ]; then
+          if [ ! -f "$TOOLCHAIN" ]; then
               echo "Toolchain file not found: $TOOLCHAIN"
               exit 1
           fi

@@ -54,7 +54,12 @@ jobs:
 
           target_commitish="${INPUT_TARGET_COMMITISH}"
           if [[ -z "${target_commitish}" ]]; then
-            target_commitish="$(gh run view "${INPUT_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --json headSha --jq .headSha)"
+            target_commitish="$(
+              gh run view "${INPUT_RUN_ID}" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --json headSha \
+                --jq .headSha
+            )"
           fi
 
           source_run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${INPUT_RUN_ID}"

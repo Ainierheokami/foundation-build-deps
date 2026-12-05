@@ -193,6 +193,9 @@ $archiveArgs = @(
   "--add-file=$PSCommandPath",
   "--add-file=$(Join-Path $PSScriptRoot 'prepare-source.ps1')",
   "--add-file=$(Join-Path $PSScriptRoot 'strict-data-v1.patch')",
+  "--add-file=$(Join-Path $PSScriptRoot 'udp-probe-scheduling.patch')",
+  "--add-file=$(Join-Path $PSScriptRoot 'udp-stun-candidates.patch')",
+  "--add-file=$(Join-Path $PSScriptRoot 'udp-nat-classification.patch')",
   "--add-file=$(Join-Path $PSScriptRoot 'android-arm64.patch')",
   "--add-file=$(Join-Path $PSScriptRoot 'GPL-3.0.txt')",
   $sourceTree, '--', '.', ':(exclude)easytier/third_party'

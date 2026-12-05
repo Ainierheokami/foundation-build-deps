@@ -19,27 +19,32 @@ if (Test-Path -LiteralPath $source) {
 }
 
 function Invoke-Git {
-  & git -C $source @args
+  param([string[]]$GitArguments)
+  & git -C $source @GitArguments
   if ($LASTEXITCODE -ne 0) {
     throw "git failed with exit code $LASTEXITCODE"
   }
 }
 
 New-Item -ItemType Directory -Path $source | Out-Null
-Invoke-Git init --quiet
-Invoke-Git config core.autocrlf false
-Invoke-Git fetch --no-tags --depth=1 $upstream $revision
-Invoke-Git checkout --quiet --detach FETCH_HEAD
-if ((Invoke-Git rev-parse HEAD) -ne $revision -or (Invoke-Git rev-parse 'HEAD^{tree}') -ne $upstreamTree) {
+Invoke-Git -GitArguments @('init', '--quiet')
+Invoke-Git -GitArguments @('config', 'core.autocrlf', 'false')
+Invoke-Git -GitArguments @('fetch', '--no-tags', '--depth=1', $upstream, $revision)
+Invoke-Git -GitArguments @('checkout', '--quiet', '--detach', 'FETCH_HEAD')
+if ((Invoke-Git -GitArguments @('rev-parse', 'HEAD')) -ne $revision -or
+  (Invoke-Git -GitArguments @('rev-parse', 'HEAD^{tree}')) -ne $upstreamTree) {
   throw 'EasyTier upstream commit or tree does not match the pin'
 }
 
 $commonPatch = Join-Path $PSScriptRoot 'strict-data-v1.patch'
-Invoke-Git apply --index $commonPatch
-if ((Invoke-Git write-tree) -ne $strictTree) {
+Invoke-Git -GitArguments @('apply', '--index', $commonPatch)
+if ((Invoke-Git -GitArguments @('write-tree')) -ne $strictTree) {
   throw 'Patched strict-data v1 tree does not match the expected source'
 }
 
-Invoke-Git apply --index (Join-Path $PSScriptRoot "$Target.patch")
-Invoke-Git diff --cached --check
-Invoke-Git write-tree
+Invoke-Git -GitArguments @('apply', '--index', (Join-Path $PSScriptRoot 'udp-probe-scheduling.patch'))
+Invoke-Git -GitArguments @('apply', '--index', (Join-Path $PSScriptRoot 'udp-stun-candidates.patch'))
+Invoke-Git -GitArguments @('apply', '--index', (Join-Path $PSScriptRoot 'udp-nat-classification.patch'))
+Invoke-Git -GitArguments @('apply', '--index', (Join-Path $PSScriptRoot "$Target.patch"))
+Invoke-Git -GitArguments @('diff', '--cached', '--check')
+Invoke-Git -GitArguments @('write-tree')

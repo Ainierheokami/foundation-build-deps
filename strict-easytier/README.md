@@ -7,8 +7,9 @@ information. The strict data policy requires a direct authenticated data path.
 The source is pinned to EasyTier commit
 `0e5b90b1033237cb314c68d2a1424338e909af06`. The shared patch is the recovered
 strict-data v1 preview source. The preparation script verifies the Git trees
-before and after that patch, then applies a target-specific patch. Builds use
-Rust 1.95.0 and the upstream Cargo lockfile.
+before and after that patch, then applies the shared UDP probe scheduling,
+STUN candidate gathering, and NAT classification patches before the
+target-specific patch. Builds use Rust 1.95.0 and the upstream Cargo lockfile.
 
 - The Windows target disables fake TCP and the optional UDP broadcast relay.
   It uses Windows interface enumeration and the official, signed Wintun DLL.
