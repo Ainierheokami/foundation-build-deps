@@ -145,6 +145,7 @@ $archiveArgs = @(
   "--add-file=$(Join-Path $PSScriptRoot 'udp-probe-scheduling.patch')",
   "--add-file=$(Join-Path $PSScriptRoot 'udp-stun-candidates.patch')",
   "--add-file=$(Join-Path $PSScriptRoot 'udp-nat-classification.patch')",
+  "--add-file=$(Join-Path $PSScriptRoot 'udp-forward-buffers.patch')",
   "--add-file=$(Join-Path $PSScriptRoot 'windows-x64.patch')",
   "--add-file=$(Join-Path $PSScriptRoot 'GPL-3.0.txt')",
   $sourceTree, '--', '.', ':(exclude)easytier/third_party'

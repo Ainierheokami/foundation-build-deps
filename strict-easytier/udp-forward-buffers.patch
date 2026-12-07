@@ -1,0 +1,19 @@
+diff --git a/easytier-core/src/gateway/dataplane/stack.rs b/easytier-core/src/gateway/dataplane/stack.rs
+index bc78fe83baf7bd259ccc9d167d86666b8830c016..27821b808f27eef6c56a9f96afe6842e414ae07d 100644
+--- a/easytier-core/src/gateway/dataplane/stack.rs
++++ b/easytier-core/src/gateway/dataplane/stack.rs
+@@ -95,7 +95,13 @@ impl SmoltcpPlane {
+                 Some(BufferSize {
+                     tcp_rx_size: 1024 * 128,
+                     tcp_tx_size: 1024 * 128,
+-                    ..Default::default()
++                    // Port-forwarded UDP can come in bursts of dozens to hundreds of packets (a
++                    // video frame of a game stream): the 8 KiB / 32-packet default drops most of
++                    // a burst before the forward task drains it.
++                    udp_rx_size: 1024 * 1024,
++                    udp_rx_meta_size: 1024,
++                    udp_tx_size: 1024 * 256,
++                    udp_tx_meta_size: 256,
+                 }),
+             ),
+         );

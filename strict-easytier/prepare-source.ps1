@@ -45,6 +45,7 @@ if ((Invoke-Git -GitArguments @('write-tree')) -ne $strictTree) {
 Invoke-Git -GitArguments @('apply', '--index', (Join-Path $PSScriptRoot 'udp-probe-scheduling.patch'))
 Invoke-Git -GitArguments @('apply', '--index', (Join-Path $PSScriptRoot 'udp-stun-candidates.patch'))
 Invoke-Git -GitArguments @('apply', '--index', (Join-Path $PSScriptRoot 'udp-nat-classification.patch'))
+Invoke-Git -GitArguments @('apply', '--index', (Join-Path $PSScriptRoot 'udp-forward-buffers.patch'))
 Invoke-Git -GitArguments @('apply', '--index', (Join-Path $PSScriptRoot "$Target.patch"))
 Invoke-Git -GitArguments @('diff', '--cached', '--check')
 Invoke-Git -GitArguments @('write-tree')
